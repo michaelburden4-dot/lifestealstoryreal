@@ -236,6 +236,11 @@ public final class BotManager {
 
     /** Run a command as the server (silent). Used by ChapterManager to drive Carpet's /player. */
     public static void run(MinecraftServer server, String command) {
-        server.getCommandManager().executeWithPrefix(server.getCommandSource().withSilent(), command);
+        try {
+            String c = command.startsWith("/") ? command.substring(1) : command;
+            server.getCommandManager().getDispatcher().execute(c, server.getCommandSource().withSilent());
+        } catch (com.mojang.brigadier.exceptions.CommandSyntaxException | RuntimeException ignored) {
+            // a bad command should never crash the server
+        }
     }
 }
