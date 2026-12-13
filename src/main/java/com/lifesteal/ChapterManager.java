@@ -72,12 +72,16 @@ public final class ChapterManager {
         final Map<String, Integer> groupOf = new HashMap<>();
         final Map<Integer, List<String>> groups = new HashMap<>();
         final Map<Integer, Double> groupHeading = new HashMap<>();
+        /** Chapter 1: how far (blocks) each team runs from the spawn circle before it starts playing. */
+        final Map<Integer, Double> groupRunDist = new HashMap<>();
 
         final Map<String, Long> speakAt = new LinkedHashMap<>();
         final Map<String, Long> startAt = new LinkedHashMap<>();
         final Map<String, ChapterBotBrain> brains = new LinkedHashMap<>();
         /** How many world scans the bots may still do this tick (keeps 60+ bots from lagging the server). */
         int scanBudget = 2;
+        /** Chapter 1: how many cave searches the bots may do this tick (each one flood-fills a few thousand blocks). */
+        int caveBudget = 1;
 
         Run(UUID owner, ServerWorld world) {
             this(owner, world, 1);
@@ -375,6 +379,7 @@ public final class ChapterManager {
 
         // the bots' own thinking
         r.scanBudget = 2;
+        r.caveBudget = 1;
         for (ChapterBotBrain brain : new ArrayList<>(r.brains.values())) {
             if ((tick + brain.offset) % ChapterBotBrain.THINK == 0) brain.think(server, r, tick);
         }
@@ -438,7 +443,8 @@ public final class ChapterManager {
             sx += p.getX(); sy += p.getY(); sz += p.getZ();
             count++;
         }
-        if (g == r.humanGroup) {
+        // In chapter 1 the bots run off on their own; they only gather around you again if chapterTeamFollowsYou is on.
+        if (g == r.humanGroup && (r.chapter != 1 || LifestealConfig.get().chapterTeamFollowsYou)) {
             ServerPlayerEntity human = server.getPlayerManager().getPlayer(r.owner);
             if (human != null && human.isAlive() && Compat.world(human) == r.world) {
                 sx += human.getX(); sy += human.getY(); sz += human.getZ();

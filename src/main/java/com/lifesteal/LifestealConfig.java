@@ -57,6 +57,12 @@ public class LifestealConfig {
     /** Chapter 1: bots try to stay between these distances (blocks) of their teammates. */
     public double chapterTeamMinDist = 10;
     public double chapterTeamMaxDist = 50;
+    /** Chapter 1: after "We are lifesteal" every team sprints this far (blocks, roughly) away from the spawn circle. 0 = off. */
+    public double chapterRunDist = 250;
+    /** Chapter 1: give up on the run after this many ticks (3000 = 2.5 min), e.g. if a team is stuck behind an ocean. */
+    public int chapterRunTimeoutTicks = 3000;
+    /** Chapter 1: if true your teammates also keep within chapterTeamMaxDist of YOU (so they come back to you); if false they only stay with each other. */
+    public boolean chapterTeamFollowsYou = false;
 
     // ---- Chapter 2: The First Wars ----
     /** Chapter 2: most bots spawned (each one is a real fake player, so this is heavy). */
@@ -135,6 +141,8 @@ public class LifestealConfig {
         if (chapterLeader == null) chapterLeader = "Mapicc";
         chapterTeamMinDist = Math.max(3, chapterTeamMinDist);
         chapterTeamMaxDist = Math.max(chapterTeamMinDist + 10, chapterTeamMaxDist);
+        chapterRunDist = Math.max(0, chapterRunDist);
+        chapterRunTimeoutTicks = Math.max(200, chapterRunTimeoutTicks);
         chapter2MaxBots = Math.max(5, chapter2MaxBots);
         chapter2MinRadius = Math.max(40, chapter2MinRadius);
         chapter2MaxRadius = Math.max(chapter2MinRadius + 20, chapter2MaxRadius);

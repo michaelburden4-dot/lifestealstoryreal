@@ -4,8 +4,7 @@
   "version": "${version}",
   "name": "Lifesteal Story Mode",
   "description": "Kill players to steal their hearts. Lose all your hearts and you're out - unless someone revives you.",
-  "authors": ["Lifesteal Story Mode"],
-  "icon": "assets/lifesteal/icon.png",
+  "authors": ["You"],
   "license": "MIT",
   "environment": "*",
   "entrypoints": {

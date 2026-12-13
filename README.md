@@ -16,24 +16,31 @@ Needs **Fabric Carpet** (same as the PvP bots). Start it from Chapters, or `/lif
    (it searches outwards for dry land the whole circle fits on), all facing the middle. One player stands in the middle.
 3. About 20 seconds after everyone has arrived, the player in the middle says `We are lifesteal`.
 4. Everyone else answers within a few seconds with their own spelling/case/exclamation marks (`We Are Lifesteal!!!`,
-   `we r lifesteal!!`, `WE ARE LIFESTEAL!!!!!`, `we are lifestael!`...), turns around and runs off.
+   `we r lifesteal!!`, `WE ARE LIFESTEAL!!!!!`, `we are lifestael!`...), turns around and **sprints far away from the spawn
+   circle** (about `chapterRunDist` = 250 blocks, each team along its own direction) before it starts playing.
 5. They then play Minecraft: chop wood, make wooden tools, mine stone, make stone tools + a furnace, mine and smelt iron,
-   make iron tools and armour, go down for diamonds, make diamond tools and armour.
+   make iron tools and armour, go down for diamonds, make diamond tools and armour. **Bots never dig down.** Ores
+   (coal, iron, lapis, redstone, gold, diamond, emerald) are only taken where they are exposed in a cave, ravine or
+   hillside that the bot can walk to, so to get any it has to find a cave entrance and walk down it. If there is no cave
+   in range it walks the surface looking for one (and only tunnels sideways if it is completely walled in).
 6. Teams: yours is you + your picked teammates. Everybody else is put into random teams of up to 4, **sorted by skill level**
    (similar skill together, with some randomness). Bots stay between about 10 and 50 blocks of their team
-   (`chapterTeamMinDist` / `chapterTeamMaxDist`); if one strays too far it walks back. Your teammates follow you.
+   (`chapterTeamMinDist` / `chapterTeamMaxDist`); if one strays too far it walks back. Your teammates do **not** follow you
+   back to spawn any more (set `chapterTeamFollowsYou` to `true` to get the old behaviour).
 
 Notes on how it behaves:
 - The player in the middle is `chapterLeader` in `config/lifesteal.json` (default `Mapicc`, who created the server). If he
   is on your team, the best-skilled bot is used instead; if he never shows up, another bot takes his place.
 - Crafting and smelting are **simulated in the bot's inventory** (no crafting table / furnace blocks are placed).
-  Bots are kept fed, they fight nearby hostile mobs, and they dig through terrain to reach what they want
-  (avoiding lava, water and big drops). Mining uses the real tool/hardness rules, so stone needs a pickaxe, iron needs a
-  stone pickaxe, diamonds need an iron pickaxe.
+  Bots are kept fed and fight nearby hostile mobs. Mining uses the real tool/hardness rules, so stone needs a pickaxe,
+  iron and lapis need a stone pickaxe, diamonds, gold, redstone and emeralds need an iron pickaxe. Coal is used as
+  furnace fuel. Cave walking (`CaveFinder.java`) only uses 1-block steps up and drops of up to 3 blocks, and avoids
+  lava, water and anything that hurts; ore next to lava or water is left alone.
 - It spawns the whole roster (about 65 fake players), so it is heavy. Lower `chapterMaxBots` if the server struggles.
   Bots are added a few per tick (`chapterSpawnPerTick`). Chapter 1 only works in the Overworld.
 - Config (`config/lifesteal.json`): `chapterMaxBots`, `chapterSpawnPerTick`, `chapterSpeechDelayTicks` (400 = 20 s),
-  `chapterLeader`, `chapterTeamMinDist`, `chapterTeamMaxDist`.
+  `chapterLeader`, `chapterTeamMinDist`, `chapterTeamMaxDist`, `chapterRunDist` (blocks to run from spawn, 0 = off),
+  `chapterRunTimeoutTicks` (give up running after this long), `chapterTeamFollowsYou`.
 
 ### Default skill levels
 From the Lifesteal wiki "Community Tierlists" (current-season Lifesteal-kit list; the all-members and Lifesteal World lists
@@ -150,7 +157,7 @@ Needs JDK 21. The Gradle wrapper is included (it downloads Gradle 9.8.2 on first
 
     ./gradlew build
 
-The jar ends up in `build/libs/lifesteal-story-mode-1.3.0.jar`. Drop it in `mods/` with Fabric API 0.141.2+1.21.11 (or newer for 1.21.11) and Fabric Loader 0.18.1+.
+The jar ends up in `build/libs/lifesteal-story-mode-1.3.1.jar`. Drop it in `mods/` with Fabric API 0.141.2+1.21.11 (or newer for 1.21.11) and Fabric Loader 0.18.1+.
 Install it on the server; clients joining need it too since it adds items.
 
 ## Getting the jar without installing anything (GitHub)

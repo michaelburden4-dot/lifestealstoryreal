@@ -20,10 +20,12 @@ import net.minecraft.util.math.Vec3d;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.function.Predicate;
 
 /**
@@ -35,6 +37,13 @@ import java.util.function.Predicate;
  * diamonds -> diamond tools/armour. Crafting and smelting are simulated in the inventory (no crafting table or
  * furnace blocks are placed). Bots stay within chapterTeamMinDist..chapterTeamMaxDist blocks of their team.
  * A bot's skill level makes it break blocks and smelt faster.
+ *
+ * Chapter 1 specifics:
+ *  - Right after "We are lifesteal" every bot sprints away from the spawn circle (chapterRunDist blocks, along its
+ *    team's heading) before it starts the survival routine.
+ *  - Bots never dig downwards. Ores (coal, iron, lapis, redstone, gold, diamond, emerald) are only taken when they
+ *    are exposed in a cave / ravine / hillside that the bot can walk to (see CaveFinder). To get underground a bot
+ *    has to find a cave entrance and walk down it.
  */
 final class ChapterBotBrain {
     static final int THINK = 3; // ticks between decisions
@@ -87,6 +96,26 @@ final class ChapterBotBrain {
     private int smeltCount;
     private long smeltDone;
 
+    /** Chapter 1: never dig staircases / shafts downwards (set at the top of every Chapter 1 decision). */
+    private boolean noDigDown;
+
+    // --- Chapter 1: the run away from spawn
+    private boolean runDone;
+    private Vec3d runOrigin;
+    private double runDist, runHeading;
+    private long runStart, runCheckTick;
+    private double runCheckDist;
+
+    // --- Chapter 1: cave mining
+    private static final int CAVE_RADIUS = 28, CAVE_NODES = 3000;
+    private List<BlockPos> cavePath;
+    private int caveIdx, caveLastIdx;
+    private BlockPos caveOre, caveGoal;
+    private long caveProgressTick;
+    /** The area the bot can walk to has been searched completely and holds nothing new: tunnel sideways to get out. */
+    private boolean caveEnclosed;
+    private final Set<Long> visited = new HashSet<>();
+
     ChapterBotBrain(String name, int skill, int offset, double heading) {
         this.name = name;
         this.skill = skill;
@@ -115,6 +144,8 @@ final class ChapterBotBrain {
             thinkBounty(world, bot, run, now);
             return;
         }
+        noDig = false;
+        noDigDown = true; // chapter 1 bots never dig downwards
         if (now >= nextCraft) { progress(bot, now); nextCraft = now + 40; }
         if (now >= nextJunk) { cleanInventory(bot); nextJunk = now + 400; }
         if (bot.isTouchingWater()) cmd("jump"); // swim up
@@ -123,6 +154,12 @@ final class ChapterBotBrain {
         HostileEntity foe = nearestHostile(world, bot, 5.0);
         if (foe != null) {
             fight(bot, foe, now);
+            return;
+        }
+
+        // 1b. first thing after "We are lifesteal": run far away from the spawn circle
+        if (!runDone) {
+            runAway(world, bot, run, cfg, now);
             return;
         }
 
@@ -158,6 +195,13 @@ final class ChapterBotBrain {
 
         // 5. work on the current goal
         Task task = currentTask(bot);
+        if (task == Task.IRON || task == Task.DIAMOND) { // ores: only from caves, found on foot
+            target = null;
+            caveStep(world, bot, run, task, anchor, cfg, now);
+            return;
+        }
+        cavePath = null;
+        caveOre = null;
         if (target != null && (!matches(task, world.getBlockState(target)) || blacklisted(target, now))) target = null;
         if (target == null && now >= nextScan && run.scanBudget > 0) {
             run.scanBudget--;
@@ -214,7 +258,7 @@ final class ChapterBotBrain {
         int rh, up, down;
         switch (task) {
             case WOOD -> { rh = 22; up = 10; down = 6; }
-            case STONE -> { rh = 14; up = 6; down = 12; }
+            case STONE -> { rh = 14; up = 6; down = 0; } // never dig down for stone
             case IRON -> { rh = 12; up = 12; down = 12; }
             default -> { rh = 14; up = 14; down = 14; }
         }
@@ -257,13 +301,268 @@ final class ChapterBotBrain {
                 heading += (rnd.nextDouble() - 0.5) * 1.4;
             }
             double len = 16 + rnd.nextInt(10);
-            double gy = bot.getY();
-            if (task == Task.IRON) gy = Math.min(bot.getY(), 14);
-            if (task == Task.DIAMOND) gy = -54;
+            double gy = bot.getY(); // stay level: going down is done by walking into caves, never by digging
             exploreGoal = new Vec3d(bot.getX() + Math.cos(heading) * len, gy, bot.getZ() + Math.sin(heading) * len);
             exploreUntil = now + 20 * 25;
         }
         navigate(world, bot, exploreGoal, now);
+    }
+
+    // ================================================================== chapter 1: running away from spawn
+
+    /** Sprint away from the spawn circle along the team's heading until chapterRunDist blocks away (or timed out). */
+    private void runAway(ServerWorld world, ServerPlayerEntity bot, ChapterManager.Run run, LifestealConfig cfg, long now) {
+        if (cfg.chapterRunDist <= 0 || run.center == null) { runDone = true; return; }
+        if (runOrigin == null) {
+            runOrigin = run.center;
+            int g = run.groupOf.getOrDefault(name.toLowerCase(Locale.ROOT), 1);
+            // one distance per team so a team arrives together, a little different for every team
+            runDist = run.groupRunDist.computeIfAbsent(g, k -> cfg.chapterRunDist * (0.8 + run.rnd.nextDouble() * 0.5));
+            runHeading = run.groupHeading.getOrDefault(g, 0.0) + (rnd.nextDouble() - 0.5) * 0.16;
+            runStart = now;
+            runCheckTick = now;
+            runCheckDist = 0;
+        }
+        double away = dist(bot.getX(), bot.getZ(), runOrigin.x, runOrigin.z);
+        if (away >= runDist || now - runStart > cfg.chapterRunTimeoutTicks) {
+            runDone = true;
+            heading = runHeading; // keep exploring outwards afterwards
+            exploreGoal = null;
+            stopMoving();
+            return;
+        }
+        // not getting anywhere (cliff, ocean, wall)? turn a bit and try again
+        if (now - runCheckTick >= 80) {
+            if (away - runCheckDist < 4) {
+                runHeading += (rnd.nextBoolean() ? 1 : -1) * (0.5 + rnd.nextDouble() * 0.9);
+                detourUntil = 0;
+            }
+            runCheckTick = now;
+            runCheckDist = away;
+        }
+        mining = null;
+        Vec3d goal = new Vec3d(bot.getX() + Math.cos(runHeading) * 30, bot.getY(), bot.getZ() + Math.sin(runHeading) * 30);
+        navigate(world, bot, goal, now);
+        setSprint(true);
+    }
+
+    // ================================================================== chapter 1: mining caves
+
+    /**
+     * Iron / diamond stage. Looks for ore that is exposed to open air and reachable on foot (caves, ravines, hillsides),
+     * otherwise for a cave to walk deeper into; with neither it walks about on the surface looking for an entrance.
+     * Nothing here digs down.
+     */
+    private void caveStep(ServerWorld world, ServerPlayerEntity bot, ChapterManager.Run run, Task task, Vec3d anchor,
+                          LifestealConfig cfg, long now) {
+        noDig = true; // we only walk (the one exception is below, when we are sealed in)
+        BlockPos feet = bot.getBlockPos();
+        markVisited(feet);
+
+        // the ore we came for: gone (mined / blown up) or no longer wanted -> look again
+        if (caveOre != null && (!wantedOre(world.getBlockState(caveOre), task, bestTier(bot, PICKS)) || blacklisted(caveOre, now))) {
+            cavePath = null;
+            caveOre = null;
+            nextScan = Math.min(nextScan, now + 3);
+        }
+
+        // within arm's reach of it: dig it out right away
+        if (caveOre != null) {
+            if (inReach(world, bot, caveOre)) {
+                BlockPos ore = caveOre;
+                cavePath = null;
+                caveOre = null;
+                beginMine(bot, ore);
+                return;
+            }
+        }
+
+        if (cavePath == null && now >= nextScan && run.caveBudget > 0) {
+            run.caveBudget--;
+            int tier = bestTier(bot, PICKS);
+            CaveFinder.Result res = CaveFinder.search(new CaveTerrain(world, task, tier, anchor, cfg.chapterTeamMaxDist - 4, now),
+                    feet.getX(), feet.getY(), feet.getZ(), CAVE_RADIUS, CAVE_NODES, task == Task.DIAMOND ? -50 : 16);
+            switch (res.kind()) {
+                case ORE -> {
+                    startPath(res.path(), now);
+                    caveOre = new BlockPos(res.ore()[0], res.ore()[1], res.ore()[2]);
+                    caveGoal = null;
+                    caveEnclosed = false;
+                    nextScan = now + 10;
+                }
+                case CAVE -> {
+                    startPath(res.path(), now);
+                    caveOre = null;
+                    caveGoal = cavePath.isEmpty() ? null : cavePath.get(cavePath.size() - 1);
+                    caveEnclosed = false;
+                    nextScan = now + 10;
+                }
+                default -> {
+                    cavePath = null;
+                    caveOre = null;
+                    caveEnclosed = res.closed();
+                    nextScan = now + 60;
+                }
+            }
+        }
+
+        if (cavePath == null) {
+            // no cave and no ore in sight: walk the surface looking for an entrance. Only if we are walled in (a sealed
+            // pocket or an enclosed valley with nothing left to explore) do we tunnel sideways to get out.
+            noDig = !caveEnclosed;
+            explore(world, bot, task, anchor, cfg, now);
+            return;
+        }
+
+        // ---- follow the path
+        int size = cavePath.size();
+        int look = Math.min(size - 1, caveIdx + 4); // skip ahead if we already passed some waypoints (e.g. fell down)
+        for (int j = look; j >= caveIdx; j--) {
+            BlockPos w = cavePath.get(j);
+            if (dist(bot.getX(), bot.getZ(), w.getX() + 0.5, w.getZ() + 0.5) < 0.9 && Math.abs(bot.getY() - w.getY()) < 1.6) {
+                caveIdx = j + 1;
+                break;
+            }
+        }
+        if (caveIdx >= size) { // arrived
+            BlockPos ore = caveOre;
+            cavePath = null;
+            caveOre = null;
+            nextScan = now;
+            stopMoving();
+            if (ore != null) {
+                if (bot.getEyePos().distanceTo(Vec3d.ofCenter(ore)) <= 4.5 && canMine(world, bot, ore)) beginMine(bot, ore);
+                else blacklist(ore, now);
+            }
+            return;
+        }
+        if (caveIdx != caveLastIdx) { caveLastIdx = caveIdx; caveProgressTick = now; }
+        BlockPos wp = cavePath.get(caveIdx);
+        boolean offPath = dist(bot.getX(), bot.getZ(), wp.getX() + 0.5, wp.getZ() + 0.5) > 5 || Math.abs(bot.getY() - wp.getY()) > 4;
+        if (offPath || now - caveProgressTick > 200) { // pushed off the path, or stuck: forget it and look again
+            if (!offPath) {
+                if (caveOre != null) blacklist(caveOre, now);
+                if (caveGoal != null) visited.add(coarse(caveGoal.getX(), caveGoal.getY(), caveGoal.getZ()));
+            }
+            cavePath = null;
+            caveOre = null;
+            stopMoving();
+            nextScan = now + 5;
+            return;
+        }
+        setSprint(false);
+        navigate(world, bot, new Vec3d(wp.getX() + 0.5, wp.getY(), wp.getZ() + 0.5), now);
+    }
+
+    private void startPath(List<int[]> cells, long now) {
+        List<BlockPos> list = new ArrayList<>(cells.size());
+        for (int[] c : cells) list.add(new BlockPos(c[0], c[1], c[2]));
+        cavePath = list;
+        caveIdx = 0;
+        caveLastIdx = -1;
+        caveProgressTick = now;
+    }
+
+    /** Ore (or anything in the way) close enough to mine from here, with nothing solid in between. */
+    private boolean inReach(ServerWorld world, ServerPlayerEntity bot, BlockPos ore) {
+        Vec3d c = Vec3d.ofCenter(ore);
+        Vec3d eye = bot.getEyePos();
+        if (eye.distanceTo(c) > 3.4) return false;
+        if (firstBlocker(world, eye, c, ore) != null) return false;
+        return canMine(world, bot, ore);
+    }
+
+    private static long coarse(int x, int y, int z) {
+        return BlockPos.asLong(x >> 2, y >> 2, z >> 2);
+    }
+
+    private void markVisited(BlockPos p) {
+        if (visited.size() > 5000) visited.clear();
+        visited.add(coarse(p.getX(), p.getY(), p.getZ()));
+    }
+
+    /** How much a bot wants this block while cave mining: 0 = leave it, otherwise a cost multiplier (1 = the goal). */
+    private static double oreWeight(BlockState s, Task task, int tier) {
+        if (s.isAir()) return 0;
+        if (s.isIn(BlockTags.DIAMOND_ORES)) return tier >= 3 ? 1.0 : 0;                    // iron pickaxe
+        if (s.isIn(BlockTags.IRON_ORES)) return tier >= 2 ? (task == Task.IRON ? 1.0 : 1.6) : 0; // stone pickaxe
+        if (s.isIn(BlockTags.COAL_ORES)) return tier >= 1 ? 2.0 : 0;                      // fuel
+        if (s.isIn(BlockTags.LAPIS_ORES)) return tier >= 2 ? 2.5 : 0;                     // stone pickaxe
+        if (s.isIn(BlockTags.REDSTONE_ORES) || s.isIn(BlockTags.GOLD_ORES) || s.isIn(BlockTags.EMERALD_ORES)) {
+            return tier >= 3 ? 2.5 : 0;                                                   // iron pickaxe
+        }
+        return 0;
+    }
+
+    private static boolean wantedOre(BlockState s, Task task, int tier) {
+        return oreWeight(s, task, tier) > 0;
+    }
+
+    private static boolean rock(BlockState s) {
+        return s.isOf(Blocks.STONE) || s.isOf(Blocks.DEEPSLATE) || s.isOf(Blocks.ANDESITE) || s.isOf(Blocks.DIORITE)
+                || s.isOf(Blocks.GRANITE) || s.isOf(Blocks.TUFF);
+    }
+
+    /** The world as CaveFinder sees it. Never touches an unloaded chunk (that would force it to load). */
+    private final class CaveTerrain implements CaveFinder.Terrain {
+        private final ServerWorld world;
+        private final Task task;
+        private final int tier;
+        private final Vec3d anchor;
+        private final double maxDist;
+        private final long now;
+        private final BlockPos.Mutable m = new BlockPos.Mutable();
+        private final int minY, maxY;
+
+        CaveTerrain(ServerWorld world, Task task, int tier, Vec3d anchor, double maxDist, long now) {
+            this.world = world;
+            this.task = task;
+            this.tier = tier;
+            this.anchor = anchor;
+            this.maxDist = maxDist;
+            this.now = now;
+            this.minY = world.getBottomY();
+            this.maxY = world.getBottomY() + world.getHeight() - 1;
+        }
+
+        private boolean loaded(int x, int z) {
+            return world.getChunkManager().isChunkLoaded(x >> 4, z >> 4);
+        }
+
+        @Override public boolean passable(int x, int y, int z) {
+            if (y < minY || y > maxY || !loaded(x, z)) return false;
+            return ChapterBotBrain.passable(world, m.set(x, y, z));
+        }
+
+        @Override public boolean floor(int x, int y, int z) {
+            if (y < minY || y > maxY || !loaded(x, z)) return false;
+            return ChapterBotBrain.solidFloor(world, m.set(x, y, z));
+        }
+
+        @Override public boolean allowed(int x, int z) {
+            if (!loaded(x, z)) return false;
+            return anchor == null || dist(x, z, anchor.x, anchor.z) <= maxDist;
+        }
+
+        @Override public double ore(int x, int y, int z) {
+            if (y < minY || y > maxY || !loaded(x, z)) return 0;
+            m.set(x, y, z);
+            double w = oreWeight(world.getBlockState(m), task, tier);
+            if (w <= 0 || blacklisted(m, now)) return 0;
+            return w;
+        }
+
+        @Override public boolean roofed(int x, int y, int z) {
+            if (!loaded(x, z)) return false;
+            for (int yy = y + 2; yy <= y + 14 && yy <= maxY; yy++) {
+                if (rock(world.getBlockState(m.set(x, yy, z)))) return true;
+            }
+            return false;
+        }
+
+        @Override public boolean visited(int x, int y, int z) {
+            return ChapterBotBrain.this.visited.contains(coarse(x, y, z));
+        }
     }
 
     // ================================================================== movement
@@ -271,6 +570,7 @@ final class ChapterBotBrain {
     private void navigate(ServerWorld world, ServerPlayerEntity bot, Vec3d goal, long now) {
         double ax = goal.x - bot.getX(), az = goal.z - bot.getZ(), dy = goal.y - bot.getY();
         int dyWant = dy > 1.6 ? 1 : dy < -1.6 ? -1 : 0;
+        if (noDigDown && dyWant == -1) dyWant = 0; // walk (and fall off ledges), but never dig a staircase / shaft down
         boolean aligned = Math.abs(ax) < 0.8 && Math.abs(az) < 0.8;
         if (aligned && dyWant == 0) { stopMoving(); return; } // arrived
 
@@ -700,7 +1000,9 @@ final class ChapterBotBrain {
             int n = Math.min(raw, 8);
             int logFuel = (n + 1) / 2;
             boolean haveFuel = true;
-            if (count(bot, s -> s.isIn(ItemTags.LOGS)) >= logFuel) take(bot, s -> s.isIn(ItemTags.LOGS), logFuel);
+            int coalFuel = (n + 7) / 8; // one coal smelts 8 items
+            if (count(bot, s -> s.isOf(Items.COAL)) >= coalFuel) take(bot, s -> s.isOf(Items.COAL), coalFuel);
+            else if (count(bot, s -> s.isIn(ItemTags.LOGS)) >= logFuel) take(bot, s -> s.isIn(ItemTags.LOGS), logFuel);
             else if (count(bot, s -> s.isIn(ItemTags.PLANKS)) >= n) take(bot, s -> s.isIn(ItemTags.PLANKS), n);
             else haveFuel = false;
             if (haveFuel) {
